@@ -33,11 +33,6 @@ pub const isize QR_MAX_INPUT = 7089;  // version 40-L in numeric mode
 
 pub enum QrEcc { Low, Medium, Quartile, High }
 
-enum Mode { Numeric = 1, Alphanumeric = 2, Bytes = 4, Eci = 7 }
-
-const i32 UTF8_ECI = 26;
-const i32 ECI_BITS = 12;
-
 const [4][MAX_VERSION]u8 ECC_WORDS = [
     [7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30,
     26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
@@ -59,98 +54,6 @@ const [4][MAX_VERSION]u8 ECC_BLOCKS = [
     [1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37,
     40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81],
 ];
-
-fn i32 alphanumeric(u8 c) {
-    if (c >= '0' && c <= '9')
-        return c as i32 - '0';
-    if (c >= 'A' && c <= 'Z')
-        return c as i32 - 'A' + 10;
-    const *u8 EXTRA = " $%*+-./:";
-    isize i = mem_chr(EXTRA, c, strlen(EXTRA) as isize);
-    if (i < 0) -1 else 36 + i as i32
-}
-
-fn Mode choose_mode(Str input) {
-    Mode mode = Mode.Numeric;
-    for (isize i = 0; i < input.n; i += 1) {
-        i32 digit = alphanumeric(input.p[i]);
-        if (digit < 0)
-            return Mode.Bytes;
-        if (digit >= 10)
-            mode = Mode.Alphanumeric;
-    }
-    mode
-}
-
-fn i32 count_bits(Mode mode, i32 version) {
-    i32 range = if (version <= 9) 0 else if (version <= 26) 1 else 2;
-    switch mode {
-    case Mode.Numeric:
-        return 10 + 2 * range;
-    case Mode.Alphanumeric:
-        return 9 + 2 * range;
-    default:
-        return if (range == 0) 8 else 16;
-    }
-}
-
-fn i32 payload_bits(Mode mode, i32 n) {
-    switch mode {
-    case Mode.Numeric:
-        return (n * 10 + 2) / 3;
-    case Mode.Alphanumeric:
-        return (n * 11 + 1) / 2;
-    default:
-        return n * 8;
-    }
-}
-
-fn append_bits(*u8 data, *i32 length, i32 value, i32 bits) {
-    for (i32 i = bits - 1; i >= 0; i -= 1) {
-        data[*length >> 3] |= (((value >> i) & 1) << (7 - (*length & 7))) as u8;
-        *length += 1;
-    }
-}
-
-fn encode_data(*u8 data, i32 capacity, Str input, Mode mode, i32 bits, bool utf8_eci) {
-    mem_set(data, 0, capacity as isize);
-    i32 length = 0;
-    if utf8_eci {
-        append_bits(data, &length, Mode.Eci as i32, 4);
-        append_bits(data, &length, UTF8_ECI, ECI_BITS - 4);
-    }
-    if input.n > 0 {
-        append_bits(data, &length, mode as i32, 4);
-        append_bits(data, &length, input.n as i32, bits);
-        switch mode {
-        case Mode.Numeric:
-            for (isize i = 0; i < input.n;) {
-                i32 group = min(3, (input.n - i) as i32), value = 0;
-                for (i32 j = 0; j < group; j += 1)
-                    value = value * 10 + input.p[i + j as isize] as i32 - '0';
-                append_bits(data, &length, value, group * 3 + 1);
-                i += group as isize;
-            }
-        case Mode.Alphanumeric:
-            for (isize i = 0; i < input.n; i += 2) {
-                i32 value = alphanumeric(input.p[i]);
-                if (i + 1 < input.n)
-                    append_bits(data, &length, value * 45 + alphanumeric(input.p[i + 1]), 11);
-                else
-                    append_bits(data, &length, value, 6);
-            }
-        default:
-            for (isize i = 0; i < input.n; i += 1)
-                append_bits(data, &length, input.p[i] as i32, 8);
-        }
-    }
-    // The zero-filled buffer provides the terminator and byte alignment.
-    i32 end = min(length + 4, capacity * 8);
-    for (i32 i = (end + 7) / 8, pad = 0xec; i < capacity; i += 1) {
-        data[i] = pad as u8;
-        pad ^= 0xec ^ 0x11;
-    }
-}
 
 fn i32 alignment_count(i32 version) return if (version == 1) 0 else version / 7 + 2;
 
@@ -189,298 +92,595 @@ fn rs_divisor(*u8 divisor, i32 degree) {
     }
 }
 
-fn rs_remainder(*u8 remainder, *u8 divisor, i32 degree, *u8 data, i32 length) {
-    mem_set(remainder, 0, degree as isize);
+fn rs_remainder(*u8 data, i32 length, *u8 divisor, i32 degree, *u8 result) {
+    mem_set(result, 0, degree as isize);
     for (i32 i = 0; i < length; i += 1) {
-        u8 factor = data[i] ^ remainder[0];
-        for (i32 j = 0; j < degree - 1; j += 1)
-            remainder[j] = remainder[j + 1] ^ gf_multiply(divisor[j], factor);
-        remainder[degree - 1] = gf_multiply(divisor[degree - 1], factor);
-    }
-}
-
-fn interleave(*u8 result, *u8 data, i32 capacity, i32 blocks, i32 degree) {
-    *u8 divisor = &result[capacity + blocks * degree], remainder = &divisor[degree];
-    rs_divisor(divisor, degree);
-    i32 long_blocks = capacity % blocks, short_blocks = blocks - long_blocks;
-    i32 short_len = capacity / blocks;
-    for (i32 i = 0; i < blocks; i += 1) {
-        i32 length = short_len + (i >= short_blocks) as i32;
-        rs_remainder(remainder, divisor, degree, data, length);
-        for (i32 j = 0; j < short_len; j += 1)
-            result[j * blocks + i] = data[j];
-        if (i >= short_blocks)
-            result[short_len * blocks + i - short_blocks] = data[short_len];
+        u8 factor = data[i] ^ result[0];
+        mem_move(result, &result[1], (degree - 1) as isize);
+        result[degree - 1] = 0;
         for (i32 j = 0; j < degree; j += 1)
-            result[capacity + j * blocks + i] = remainder[j];
-        data = &data[length];
+            result[j] ^= gf_multiply(divisor[j], factor);
     }
 }
 
-fn bool bit(i32 value, i32 index) return ((value >> index) & 1) != 0;
+fn i32 data_words(i32 v, i32 e) {
+    raw_words(v) - ECC_WORDS[e][v - 1] as i32 * ECC_BLOCKS[e][v - 1] as i32
+}
+
+fn interleave(*u8 data, i32 v, i32 e, *u8 result) {
+    i32 blocks = ECC_BLOCKS[e][v - 1] as i32, degree = ECC_WORDS[e][v - 1] as i32;
+    i32 raw = raw_words(v), capacity = data_words(v, e);
+    i32 short_blocks = blocks - raw % blocks, short_len = raw / blocks - degree;
+    const i32 MAX_DEGREE = 30;
+    [MAX_DEGREE]u8 divisor;
+    rs_divisor(&divisor[0], degree);
+
+    *u8 dat = data;
+    for (i32 i = 0; i < blocks; i += 1) {
+        i32 length = short_len + (if (i < short_blocks) 0 else 1);
+        *u8 ecc = &data[capacity];
+        rs_remainder(dat, length, &divisor[0], degree, ecc);
+        i32 k = i;
+        for (i32 j = 0; j < length; j += 1) {
+            if (j == short_len)
+                k -= short_blocks;
+            result[k] = dat[j];
+            k += blocks;
+        }
+        k = capacity + i;
+        for (i32 j = 0; j < degree; j += 1) {
+            result[k] = ecc[j];
+            k += blocks;
+        }
+        dat = &dat[length];
+    }
+}
+
+fn bool bit(i32 x, i32 i) return ((x >> i) & 1) != 0;
+
+// Byte zero holds the side length. The remaining bytes store modules least significant bit first.
+fn bool get(*u8 qr, i32 x, i32 y) {
+    i32 index = y * qr[0] as i32 + x;
+    bit(qr[(index >> 3) + 1] as i32, index & 7)
+}
+
+fn set(*u8 qr, i32 x, i32 y, bool dark) {
+    i32 index = y * qr[0] as i32 + x;
+    i32 b = index & 7, i = (index >> 3) + 1;
+    if (dark)
+        qr[i] |= (1 << b) as u8;
+    else
+        qr[i] &= ((1 << b) ^ 255) as u8;
+}
+
+fn set_unbounded(*u8 qr, i32 x, i32 y, bool dark) {
+    i32 side = qr[0] as i32;
+    if (x >= 0 && x < side && y >= 0 && y < side)
+        set(qr, x, y, dark);
+}
+
+fn fill_rectangle(i32 left, i32 top, i32 width, i32 height, *u8 qr) {
+    for (i32 dy = 0; dy < height; dy += 1)
+        for (i32 dx = 0; dx < width; dx += 1)
+            set(qr, left + dx, top + dy, true);
+}
+
+const i32 MAX_ALIGN = MAX_VERSION / 7 + 2;
+
+fn i32 positions(i32 v, *u8 pos) {
+    if (v == 1)
+        return 0;
+    i32 n = v / 7 + 2, step = (v * 8 + n * 3 + 5) / (n * 4 - 4) * 2;
+    i32 p = v * 4 + 10;
+    for (i32 i = n - 1; i >= 1; i -= 1) {
+        pos[i] = p as u8;
+        p -= step;
+    }
+    pos[0] = 6;
+    n
+}
+
+fn initialize(i32 v, *u8 qr) {
+    i32 side = v * 4 + 17;
+    mem_set(qr, 0, ((side * side + 7) / 8 + 1) as isize);
+    qr[0] = side as u8;
+    fill_rectangle(6, 0, 1, side, qr);
+    fill_rectangle(0, 6, side, 1, qr);
+    fill_rectangle(0, 0, 9, 9, qr);
+    fill_rectangle(side - 8, 0, 8, 9, qr);
+    fill_rectangle(0, side - 8, 9, 8, qr);
+
+    [MAX_ALIGN]u8 pos;
+    i32 n = positions(v, &pos[0]);
+    for (i32 i = 0; i < n; i += 1)
+        for (i32 j = 0; j < n; j += 1)
+            if (!((i == 0 && (j == 0 || j == n - 1)) || (i == n - 1 && j == 0)))
+                fill_rectangle(pos[i] as i32 - 2, pos[j] as i32 - 2, 5, 5, qr);
+
+    if v >= 7 {
+        fill_rectangle(side - 11, 0, 3, 6, qr);
+        fill_rectangle(0, side - 11, 6, 3, qr);
+    }
+}
+
 fn i32 magnitude(i32 x) return if (x < 0) -x else x;
 
-fn bool mask_bit(i32 mask, i32 x, i32 y) {
-    switch mask {
-    case 0:
-        return (x + y) % 2 == 0;
-    case 1:
-        return y % 2 == 0;
-    case 2:
-        return x % 3 == 0;
-    case 3:
-        return (x + y) % 3 == 0;
-    case 4:
-        return (x / 3 + y / 2) % 2 == 0;
-    case 5:
-        return x * y % 2 + x * y % 3 == 0;
-    case 6:
-        return (x * y % 2 + x * y % 3) % 2 == 0;
-    default:
-        return ((x + y) % 2 + x * y % 3) % 2 == 0;
-    }
-}
-
-struct Runs {
-    [7]i32 history;
-
-    fn push(i32 length) {
-        for (isize i = countof(history) - 1; i > 0; i -= 1)
-            history[i] = history[i - 1];
-        history[0] = length;
+fn draw_light(*u8 qr, i32 v) {
+    i32 side = qr[0] as i32;
+    for (i32 i = 7; i < side - 7; i += 2) {
+        set(qr, 6, i, false);
+        set(qr, i, 6, false);
     }
 
-    // Score a dark-light-dark-light-dark run of widths 1:1:3:1:1.
-    fn i32 finder_penalty() {
-        i32 n = history[1];
-        if (n == 0 || history[2] != n || history[3] != 3 * n || history[4] != n || history[5] != n)
-            return 0;
-        i32 before = history[6], after = history[0];
-        ((before >= 4 * n && after >= n) as i32 + (after >= 4 * n && before >= n) as i32) * 40
-    }
-}
-
-const u8 DARK = 1, FUNCTION = 2;
-
-pub struct QrCode {
-    private Vec<u8> workspace;
-    private *u8 modules;
-    private i32 side;
-
-    fn i32 size() return side;
-
-    // Coordinates outside the matrix, including the quiet zone, are light.
-    fn bool dark(i32 x, i32 y) {
-        x >= 0 && x < side && y >= 0 && y < side && dark_at(y * side + x)
-    }
-
-    private fn bool dark_at(i32 i) return (modules[i] & DARK) != 0;
-
-    private fn set_function(i32 x, i32 y, bool dark) {
-        modules[y * side + x] = FUNCTION | dark as u8;
-    }
-
-    private fn finder(i32 cx, i32 cy) {
-        for (i32 y = max(0, cy - 4); y < min(side, cy + 5); y += 1) {
-            for (i32 x = max(0, cx - 4); x < min(side, cx + 5); x += 1) {
-                i32 d = max(magnitude(x - cx), magnitude(y - cy));
-                set_function(x, y, d != 2 && d != 4);
+    for (i32 dy = -4; dy <= 4; dy += 1) {
+        for (i32 dx = -4; dx <= 4; dx += 1) {
+            i32 d = magnitude(dx);
+            if (magnitude(dy) > d)
+                d = magnitude(dy);
+            if d == 2 || d == 4 {
+                set_unbounded(qr, 3 + dx, 3 + dy, false);
+                set_unbounded(qr, side - 4 + dx, 3 + dy, false);
+                set_unbounded(qr, 3 + dx, side - 4 + dy, false);
             }
         }
     }
 
-    private fn alignments(i32 version) {
-        i32 n = alignment_count(version);
-        if (n == 0)
-            return;
-        i32 step = (version * 8 + n * 3 + 5) / (n * 4 - 4) * 2;
-        for (i32 y = 0; y < n; y += 1) {
-            i32 cy = if (y == 0) 6 else side - 7 - (n - 1 - y) * step;
-            for (i32 x = 0; x < n; x += 1) {
-                if ((y == 0 && (x == 0 || x == n - 1)) || (y == n - 1 && x == 0))
-                    continue;
-                i32 cx = if (x == 0) 6 else side - 7 - (n - 1 - x) * step;
-                for (i32 dy = -2; dy <= 2; dy += 1)
-                    for (i32 dx = -2; dx <= 2; dx += 1)
-                        set_function(cx + dx, cy + dy, max(magnitude(dx), magnitude(dy)) != 1);
-            }
+    [MAX_ALIGN]u8 pos;
+    i32 n = positions(v, &pos[0]);
+    for (i32 i = 0; i < n; i += 1) {
+        for (i32 j = 0; j < n; j += 1) {
+            if ((i == 0 && (j == 0 || j == n - 1)) || (i == n - 1 && j == 0))
+                continue;
+            for (i32 dy = -1; dy <= 1; dy += 1)
+                for (i32 dx = -1; dx <= 1; dx += 1)
+                    set(qr, pos[i] as i32 + dx, pos[j] as i32 + dy, dx == 0 && dy == 0);
         }
     }
 
-    private fn version_bits(i32 version) {
-        i32 remainder = version;
+    if v >= 7 {
+        i32 rem = v;
         for (i32 i = 0; i < 12; i += 1)
-            remainder = (remainder << 1) ^ ((remainder >> 11) * 0x1f25);
-        i32 bits = (version << 12) | remainder;
-        for (i32 i = 0; i < 18; i += 1) {
-            i32 x = side - 11 + i % 3, y = i / 3;
-            set_function(x, y, bit(bits, i));
-            set_function(y, x, bit(bits, i));
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
+        i64 bits = (v as i64 << 12) | rem as i64;
+        for (i32 i = 0; i < 6; i += 1) {
+            for (i32 j = 0; j < 3; j += 1) {
+                i32 k = side - 11 + j;
+                set(qr, k, i, (bits & 1) != 0);
+                set(qr, i, k, (bits & 1) != 0);
+                bits >>= 1;
+            }
         }
     }
+}
 
-    private fn format_bits(QrEcc ecc, i32 mask) {
-        i32 data = ((ecc as i32 ^ 1) << 3) | mask;
-        i32 remainder = data;
-        for (i32 i = 0; i < 10; i += 1)
-            remainder = (remainder << 1) ^ ((remainder >> 9) * 0x537);
-        i32 bits = ((data << 10) | remainder) ^ 0x5412;
-        for (i32 i = 0; i <= 5; i += 1)
-            set_function(8, i, bit(bits, i));
-        set_function(8, 7, bit(bits, 6));
-        set_function(8, 8, bit(bits, 7));
-        set_function(7, 8, bit(bits, 8));
-        for (i32 i = 9; i < 15; i += 1)
-            set_function(14 - i, 8, bit(bits, i));
-
-        for (i32 i = 0; i < 8; i += 1)
-            set_function(side - 1 - i, 8, bit(bits, i));
-        for (i32 i = 8; i < 15; i += 1)
-            set_function(8, side - 15 + i, bit(bits, i));
-        set_function(8, side - 8, true);
-    }
-
-    private fn draw_functions(i32 version, QrEcc ecc) {
-        for (i32 i = 0; i < side; i += 1) {
-            set_function(6, i, (i & 1) == 0);
-            set_function(i, 6, (i & 1) == 0);
-        }
-        finder(3, 3);
-        finder(side - 4, 3);
-        finder(3, side - 4);
-        alignments(version);
-        format_bits(ecc, 0);
-        if (version >= 7)
-            version_bits(version);
-    }
-
-    private fn draw_words(*u8 words, i32 length) {
-        i32 i = 0;
-        for (i32 right = side - 1; right >= 1; right -= 2) {
-            if (right == 6)
-                right = 5;
-            bool up = ((right + 1) & 2) == 0;
-            for (i32 j = 0; j < side; j += 1) {
-                i32 y = if (up) side - 1 - j else j;
-                for (i32 x = right; x >= right - 1; x -= 1) {
-                    i32 p = y * side + x;
-                    if ((modules[p] & FUNCTION) != 0)
-                        continue;
-                    if (i == length * 8)
-                        return;
-                    modules[p] = bit(words[i >> 3] as i32, 7 - (i & 7)) as u8;
+fn draw_words(*u8 data, i32 length, *u8 qr) {
+    i32 side = qr[0] as i32, i = 0;
+    for (i32 right = side - 1; right >= 1; right -= 2) {
+        if (right == 6)
+            right = 5;
+        for (i32 vert = 0; vert < side; vert += 1) {
+            for (i32 j = 0; j < 2; j += 1) {
+                i32 x = right - j;
+                bool up = ((right + 1) & 2) == 0;
+                i32 y = if (up) side - 1 - vert else vert;
+                if !get(qr, x, y) && i < length * 8 {
+                    bool dark = bit(data[i >> 3] as i32, 7 - (i & 7));
+                    set(qr, x, y, dark);
                     i += 1;
                 }
             }
         }
     }
+}
 
-    private fn apply_mask(i32 mask) {
-        for (i32 y = 0; y < side; y += 1) {
-            for (i32 x = 0; x < side; x += 1) {
-                i32 i = y * side + x;
-                if ((modules[i] & FUNCTION) == 0 && mask_bit(mask, x, y))
-                    modules[i] ^= DARK;
+const []i32 FORMAT = [1, 0, 3, 2];
+
+fn format_bits(i32 ecc, i32 mask, *u8 qr) {
+    i32 data = (FORMAT[ecc] << 3) | mask;
+    i32 remainder = data;
+    for (i32 i = 0; i < 10; i += 1)
+        remainder = (remainder << 1) ^ ((remainder >> 9) * 0x537);
+    i32 bits = ((data << 10) | remainder) ^ 0x5412;
+    for (i32 i = 0; i <= 5; i += 1)
+        set(qr, 8, i, bit(bits, i));
+    set(qr, 8, 7, bit(bits, 6));
+    set(qr, 8, 8, bit(bits, 7));
+    set(qr, 7, 8, bit(bits, 8));
+    for (i32 i = 9; i < 15; i += 1)
+        set(qr, 14 - i, 8, bit(bits, i));
+
+    i32 side = qr[0] as i32;
+    for (i32 i = 0; i < 8; i += 1)
+        set(qr, side - 1 - i, 8, bit(bits, i));
+    for (i32 i = 8; i < 15; i += 1)
+        set(qr, 8, side - 15 + i, bit(bits, i));
+    set(qr, 8, side - 8, true);
+}
+
+fn apply_mask(*u8 functions, *u8 qr, i32 mask) {
+    i32 side = qr[0] as i32;
+    for (i32 y = 0; y < side; y += 1) {
+        for (i32 x = 0; x < side; x += 1) {
+            if (get(functions, x, y))
+                continue;
+            bool invert;
+            switch mask {
+            case 0:
+                invert = (x + y) % 2 == 0;
+            case 1:
+                invert = y % 2 == 0;
+            case 2:
+                invert = x % 3 == 0;
+            case 3:
+                invert = (x + y) % 3 == 0;
+            case 4:
+                invert = (x / 3 + y / 2) % 2 == 0;
+            case 5:
+                invert = x * y % 2 + x * y % 3 == 0;
+            case 6:
+                invert = (x * y % 2 + x * y % 3) % 2 == 0;
+            case 7:
+                invert = ((x + y) % 2 + x * y % 3) % 2 == 0;
+            default:
+                return;
             }
+            bool val = get(qr, x, y);
+            set(qr, x, y, val != invert);
         }
     }
+}
 
-    private fn i32 line_penalty(i32 pos, i32 stride) {
-        Runs runs;
-        i32 penalty = 0, length = 0;
+const i32 HISTORY = 7;
+
+fn add_history(i32 length, *i32 h, i32 side) {
+    if (h[0] == 0)
+        length += side;
+    mem_move(&h[1] as *u8, h as *u8, (HISTORY - 1) as isize * sizeof(i32) as isize);
+    h[0] = length;
+}
+
+// Count finder-like runs with widths 1:1:3:1:1 and a light margin on either side.
+fn i32 patterns(*i32 h) {
+    i32 n = h[1];
+    bool core = n > 0 && h[2] == n && h[3] == n * 3 && h[4] == n && h[5] == n;
+    (core && h[0] >= n * 4 && h[6] >= n) as i32 + (core && h[6] >= n * 4 && h[0] >= n) as i32
+}
+
+fn i32 terminate(bool color, i32 length, *i32 h, i32 side) {
+    if color {
+        add_history(length, h, side);
+        length = 0;
+    }
+    length += side;
+    add_history(length, h, side);
+    patterns(h)
+}
+
+// Keep the separate row, column, block and balance passes of the C encoder.
+fn i64 penalty(*u8 qr) {
+    i32 side = qr[0] as i32;
+    i64 result = 0;
+    for (i32 y = 0; y < side; y += 1) {
         bool color = false;
-        for (i32 i = 0; i < side; i += 1) {
-            bool next = dark_at(pos + i * stride);
-            if next == color {
+        i32 length = 0;
+        [HISTORY]i32 h;
+        for (i32 x = 0; x < side; x += 1) {
+            if get(qr, x, y) == color {
                 length += 1;
-                if (length >= 5)
-                    penalty += if (length == 5) 3 else 1;
+                if (length == 5)
+                    result += 3;
+                else if (length > 5)
+                    result += 1;
             } else {
-                runs.push(length + if (runs.history[0] == 0) side else 0);
+                add_history(length, &h[0], side);
                 if (!color)
-                    penalty += runs.finder_penalty();
-                color = next;
+                    result += (patterns(&h[0]) * 40) as i64;
+                color = get(qr, x, y);
                 length = 1;
             }
         }
-        if color {
-            runs.push(length);
-            length = 0;
-        }
-        runs.push(length + side);
-        penalty + runs.finder_penalty()
+        result += (terminate(color, length, &h[0], side) * 40) as i64;
     }
 
-    private fn i32 penalty() {
-        i32 score = 0, dark = 0;
-        for (i32 i = 0; i < side; i += 1)
-            score += line_penalty(i * side, 1) + line_penalty(i, side);
-
+    for (i32 x = 0; x < side; x += 1) {
+        bool color = false;
+        i32 length = 0;
+        [HISTORY]i32 h;
         for (i32 y = 0; y < side; y += 1) {
-            for (i32 x = 0; x < side; x += 1) {
-                i32 i = y * side + x;
-                bool color = dark_at(i);
-                dark += color as i32;
-                if (x + 1 < side && y + 1 < side && color == dark_at(i + 1) &&
-                        color == dark_at(i + side) && color == dark_at(i + side + 1))
-                    score += 3;
+            if get(qr, x, y) == color {
+                length += 1;
+                if (length == 5)
+                    result += 3;
+                else if (length > 5)
+                    result += 1;
+            } else {
+                add_history(length, &h[0], side);
+                if (!color)
+                    result += (patterns(&h[0]) * 40) as i64;
+                color = get(qr, x, y);
+                length = 1;
             }
         }
-
-        i32 total = side * side;
-        score + ((magnitude(dark * 20 - total * 10) - 1) / total) * 10
+        result += (terminate(color, length, &h[0], side) * 40) as i64;
     }
 
-    private fn select_mask(QrEcc ecc) {
-        i32 best = 0, lowest = 0;
-        for (i32 mask = 0; mask < 8; mask += 1) {
-            apply_mask(mask);
-            format_bits(ecc, mask);
-            i32 score = penalty();
-            if mask == 0 || score < lowest {
+    for (i32 y = 0; y < side - 1; y += 1) {
+        for (i32 x = 0; x < side - 1; x += 1) {
+            bool color = get(qr, x, y);
+            if (color == get(qr, x + 1, y) && color == get(qr, x, y + 1) &&
+                    color == get(qr, x + 1, y + 1))
+                result += 3;
+        }
+    }
+
+    i32 dark = 0;
+    for (i32 y = 0; y < side; y += 1)
+        for (i32 x = 0; x < side; x += 1)
+            if (get(qr, x, y))
+                dark += 1;
+    i32 total = side * side;
+    i64 d = dark as i64 * 20 - total as i64 * 10;
+    i32 k = (((if (d < 0) -d else d) + total as i64 - 1) / total as i64) as i32 - 1;
+    result + (k * 10) as i64
+}
+
+const i32 MAX_SIDE = MAX_VERSION * 4 + 17;
+const i32 BUFFER_LEN = (MAX_SIDE * MAX_SIDE + 7) / 8 + 1;
+const *u8 ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+const i32 NUMERIC = 1, ALPHA = 2, BYTE = 4, ECI = 7, MAX_BITS = 32767;
+
+struct Segment {
+    i32 mode, chars;
+    *u8 data;
+    i32 bits;
+}
+
+fn bool numeric(Str text) {
+    for (isize i = 0; i < text.n; i += 1)
+        if (text.p[i] < '0' || text.p[i] > '9')
+            return false;
+    true
+}
+
+fn bool alphanumeric(Str text) {
+    for (isize i = 0; i < text.n; i += 1)
+        if (mem_chr(ALPHABET, text.p[i], strlen(ALPHABET) as isize) < 0)
+            return false;
+    true
+}
+
+fn i32 bit_length(i32 mode, i64 chars) {
+    if (chars > MAX_BITS as i64)
+        return -1;
+    i64 result = chars;
+    if (mode == NUMERIC)
+        result = (result * 10 + 2) / 3;
+    else if (mode == ALPHA)
+        result = (result * 11 + 1) / 2;
+    else
+        result *= 8;
+    if (result > MAX_BITS as i64) -1 else result as i32
+}
+
+fn i64 buffer_size(i32 mode, i64 chars) {
+    i32 bits = bit_length(mode, chars);
+    if (bits < 0) 0x7fffffffffffffff else (bits as i64 + 7) / 8
+}
+
+fn append(u32 val, i32 bits, *u8 data, *i32 length) {
+    for (i32 i = bits - 1; i >= 0; i -= 1) {
+        data[*length >> 3] |= (((val >> i) & 1) << (7 - (*length & 7))) as u8;
+        *length += 1;
+    }
+}
+
+fn Segment make_numeric(Str text, *u8 buf) {
+    Segment seg;
+    i64 len = text.n as i64;
+    seg.mode = NUMERIC;
+    i32 bits = bit_length(seg.mode, len);
+    seg.chars = len as i32;
+    if (bits > 0)
+        mem_set(buf, 0, ((bits + 7) / 8) as isize);
+    seg.bits = 0;
+
+    u32 accum = 0;
+    i32 count = 0;
+    for (isize i = 0; i < text.n; i += 1) {
+        accum = accum * 10 + (text.p[i] - '0') as u32;
+        count += 1;
+        if count == 3 {
+            append(accum, 10, buf, &seg.bits);
+            accum = 0;
+            count = 0;
+        }
+    }
+    if (count > 0)
+        append(accum, count * 3 + 1, buf, &seg.bits);
+    seg.data = buf;
+    seg
+}
+
+fn Segment make_alpha(Str text, *u8 buf) {
+    Segment seg;
+    i64 len = text.n as i64;
+    seg.mode = ALPHA;
+    i32 bits = bit_length(seg.mode, len);
+    seg.chars = len as i32;
+    if (bits > 0)
+        mem_set(buf, 0, ((bits + 7) / 8) as isize);
+    seg.bits = 0;
+
+    u32 accum = 0;
+    i32 count = 0;
+    for (isize i = 0; i < text.n; i += 1) {
+        accum = accum * 45 + mem_chr(ALPHABET, text.p[i], strlen(ALPHABET) as isize) as u32;
+        count += 1;
+        if count == 2 {
+            append(accum, 11, buf, &seg.bits);
+            accum = 0;
+            count = 0;
+        }
+    }
+    if (count > 0)
+        append(accum, 6, buf, &seg.bits);
+    seg.data = buf;
+    seg
+}
+
+const []i32 NUM_WIDTH = [10, 12, 14], ALPHA_WIDTH = [9, 11, 13], BYTE_WIDTH = [8, 16, 16];
+
+fn i32 char_bits(i32 mode, i32 v) {
+    i32 i = (v + 7) / 17;
+    switch mode {
+    case NUMERIC:
+        return NUM_WIDTH[i];
+    case ALPHA:
+        return ALPHA_WIDTH[i];
+    case BYTE:
+        return BYTE_WIDTH[i];
+    case ECI:
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+fn i32 total_bits(*Segment segs, usize len, i32 v) {
+    i64 result = 0;
+    for (usize i = 0; i < len; i += 1) {
+        i32 n = segs[i].chars, bits = segs[i].bits, width = char_bits(segs[i].mode, v);
+        if (n as i64 >= (1 as i64 << width))
+            return -1;
+        result += 4 + width as i64 + bits as i64;
+        if (result > MAX_BITS as i64)
+            return -1;
+    }
+    result as i32
+}
+
+fn bool encode_segments(*Segment segs, usize len, i32 ecc, i32 lo, i32 hi, i32 mask, bool boost,
+        *u8 scratch, *u8 qr) {
+    i32 v, used;
+    for (v = lo;; v += 1) {
+        i32 capacity = data_words(v, ecc) * 8;
+        used = total_bits(segs, len, v);
+        if (used != -1 && used <= capacity)
+            break;
+        if v >= hi {
+            qr[0] = 0;
+            return false;
+        }
+    }
+    for (i32 e = 1; e <= 3; e += 1)
+        if (boost && used <= data_words(v, e) * 8)
+            ecc = e;
+
+    i32 side = 4 * v + 17;
+    mem_set(qr, 0, ((side * side + 7) / 8 + 1) as isize);
+    i32 bits = 0;
+    for (usize i = 0; i < len; i += 1) {
+        *Segment seg = &segs[i];
+        append(seg.mode as u32, 4, qr, &bits);
+        append(seg.chars as u32, char_bits(seg.mode, v), qr, &bits);
+        for (i32 j = 0; j < seg.bits; j += 1) {
+            i32 b = (seg.data[j >> 3] as i32 >> (7 - (j & 7))) & 1;
+            append(b as u32, 1, qr, &bits);
+        }
+    }
+
+    i32 capacity = data_words(v, ecc) * 8, end = capacity - bits;
+    if (end > 4)
+        end = 4;
+    append(0, end, qr, &bits);
+    append(0, (8 - bits % 8) % 8, qr, &bits);
+    for (u8 pad = 0xec; bits < capacity; pad ^= 0xec ^ 0x11)
+        append(pad as u32, 8, qr, &bits);
+
+    interleave(qr, v, ecc, scratch);
+    initialize(v, qr);
+    draw_words(scratch, raw_words(v), qr);
+    draw_light(qr, v);
+    initialize(v, scratch);
+
+    if mask == -1 {
+        i64 lowest = 0x7fffffffffffffff;
+        for (i32 i = 0; i < 8; i += 1) {
+            apply_mask(scratch, qr, i);
+            format_bits(ecc, i, qr);
+            i64 score = penalty(qr);
+            if score < lowest {
+                mask = i;
                 lowest = score;
-                best = mask;
             }
-            apply_mask(mask);
+            apply_mask(scratch, qr, i);
         }
-        apply_mask(best);
-        format_bits(ecc, best);
+    }
+    apply_mask(scratch, qr, mask);
+    format_bits(ecc, mask, qr);
+    true
+}
+
+pub struct QrCode {
+    private Vec<u8> workspace;
+
+    fn i32 size() {
+        *u8 qr = workspace.data();
+        if (qr == null) 0 else qr[0] as i32
     }
 
-    // Encode a single numeric, alphanumeric or byte segment. A failed encode
-    // clears the matrix size; the workspace is reused across calls.
+    // Coordinates outside the matrix, including the quiet zone, are light.
+    fn bool dark(i32 x, i32 y) {
+        i32 side = size();
+        x >= 0 && x < side && y >= 0 && y < side && get(workspace.data(), x, y)
+    }
+
+    // Reuse two packed buffers, one for the output and one for segments and function modules.
     fn bool encode(Str input, QrEcc ecc = QrEcc.Low) {
-        side = 0;
+        workspace.reserve(2 * BUFFER_LEN as isize);
+        *u8 qr = workspace.data(), scratch = &qr[BUFFER_LEN];
+        qr[0] = 0;
         if (input.n < 0 || input.n > QR_MAX_INPUT)
             return false;
+
         i32 level = ecc as i32;
-        Mode mode = choose_mode(input);
-        i32 n = input.n as i32;
-        i32 chars = if (mode == Mode.Bytes) utf8_valid(input.p, input.n) as i32 else n;
-        bool utf8_eci = chars >= 0 && chars < n;
-        i32 used = (if (n > 0) 4 + payload_bits(mode, n) else 0) + (if (utf8_eci) ECI_BITS else 0);
+        i64 n = input.n as i64;
+        if (n == 0)
+            return encode_segments(null, 0, level, 1, MAX_VERSION, -1, false, scratch, qr);
 
-        for (i32 version = 1; version <= MAX_VERSION; version += 1) {
-            i32 bits = count_bits(mode, version);
-            i32 raw = raw_words(version), degree = ECC_WORDS[level][version - 1] as i32;
-            i32 blocks = ECC_BLOCKS[level][version - 1] as i32;
-            i32 capacity = raw - degree * blocks;
-            if (n >= (1 << bits) || used + (if (n > 0) bits else 0) > capacity * 8)
-                continue;
+        Segment seg;
+        if numeric(input) {
+            if (buffer_size(NUMERIC, n) > BUFFER_LEN as i64)
+                return false;
+            seg = make_numeric(input, scratch);
+        } else if alphanumeric(input) {
+            if (buffer_size(ALPHA, n) > BUFFER_LEN as i64)
+                return false;
+            seg = make_alpha(input, scratch);
+        } else {
+            if (n > BUFFER_LEN as i64)
+                return false;
+            for (i64 i = 0; i < n; i += 1)
+                scratch[i] = input.p[i];
+            seg.mode = BYTE;
+            seg.bits = bit_length(seg.mode, n);
+            if (seg.bits == -1)
+                return false;
+            seg.chars = n as i32;
+            seg.data = scratch;
 
-            side = 4 * version + 17;
-            i32 cells = side * side;
-            workspace.reserve((cells + capacity + raw + degree * 2) as isize);
-            modules = workspace.data();
-            *u8 data = &modules[cells], words = &data[capacity];
-            encode_data(data, capacity, input, mode, bits, utf8_eci);
-            interleave(words, data, capacity, blocks, degree);
-            mem_set(modules, 0, cells as isize);
-            draw_functions(version, ecc);
-            draw_words(words, raw);
-            select_mask(ecc);
-            return true;
+            isize chars = utf8_valid(input.p, input.n);
+            if chars >= 0 && chars < input.n {
+                u8 utf8 = 26;
+                [2]Segment pair;
+                pair[0].mode = ECI;
+                pair[0].data = &utf8;
+                pair[0].bits = 8;
+                pair[1] = seg;
+                return encode_segments(&pair[0], countof(pair) as usize, level, 1, MAX_VERSION, -1,
+                    false, scratch, qr);
+            }
         }
-        false
+        encode_segments(&seg, 1, level, 1, MAX_VERSION, -1, false, scratch, qr)
     }
 }

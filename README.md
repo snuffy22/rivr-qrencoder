@@ -112,6 +112,12 @@ stdin bytes intact. It uses numeric or alphanumeric mode for strings
 that fit those alphabets and byte mode for other input. Valid UTF-8
 with non-ASCII characters is tagged with UTF-8 ECI.
 
+For compiler comparisons, `lib/qrcode.rv` follows Project Nayuki's C
+encoder. It uses two bit-packed buffers, moves the Reed–Solomon
+remainder and run history with `mem_move`, and scores rows, columns,
+2×2 blocks and dark-module balance in separate passes. The rivr API
+takes a length-delimited `Str` so embedded zero bytes survive encoding.
+
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that
 amount of work three times. Quick and default use the fastest sample

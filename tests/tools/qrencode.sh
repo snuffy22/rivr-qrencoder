@@ -35,6 +35,7 @@ check 'numeric argument' 012345678901234567890123456789
 printf 'hello world\n' | check 'stdin preserves newline'
 check 'UTF-8 argument' --level=q 'Grüße 世界'
 printf 'one\000two\377\n' | check 'binary stdin' -l H
+printf '123\000\303\251' | check 'UTF-8 after NUL'
 check 'dash argument' -l M -- -option
 
 "$PROG" -o "$d/saved" saved > "$d/out"
@@ -42,10 +43,17 @@ test ! -s "$d/out"
 printf 'file output '
 cksum < "$d/saved"
 
-awk 'BEGIN { for (i = 0; i < 200; i++) printf "a" }' | check 'version information'
-awk 'BEGIN { for (i = 0; i < 7089; i++) printf "7" }' | check 'maximum numeric input'
-awk 'BEGIN { for (i = 0; i < 7090; i++) printf "7" }' | reject 'oversize stdin'
-awk 'BEGIN { for (i = 0; i < 2954; i++) printf "a" }' | reject 'oversize byte segment'
+repeat_char() {
+    awk -v n="$1" -v c="$2" 'BEGIN { for (i = 0; i < n; i++) printf "%s", c }'
+}
+
+repeat_char 200 a | check 'version information'
+repeat_char 7089 7 | check 'maximum numeric input'
+repeat_char 4296 A | check 'maximum alphanumeric input'
+repeat_char 2953 a | check 'maximum byte input'
+repeat_char 7090 7 | reject 'oversize stdin'
+repeat_char 4297 A | reject 'oversize alphanumeric segment'
+repeat_char 2954 a | reject 'oversize byte segment'
 reject 'empty stdin' < /dev/null
 reject 'extra operand' first second
 reject 'invalid format' -t PNG example
