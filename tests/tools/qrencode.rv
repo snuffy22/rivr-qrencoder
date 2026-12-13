@@ -1,0 +1,108 @@
+// driver: tests/tools/qrencode.sh
+// qrencode: encode input as a QR Code in a UTF-8 terminal
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import qrcode;
+import std;
+import std.args;
+import std.bufio;
+import std.errno;
+import std.string;
+
+*u8 output = "-", output_type = "ANSIUTF8", level = "L";
+
+const []Opt OPTS = [
+    { 't', "type", "TYPE", Kind.Str, { .str = &output_type }, "output type (ANSIUTF8)" },
+    { 'o', "output", "FILE", Kind.Str, { .str = &output },
+    "write to FILE (default: - for stdout)" },
+    { 'l', "level", "LEVEL", Kind.Str, { .str = &level },
+    "error correction level L, M, Q or H (default: L)" },
+];
+
+fn QrEcc error_level() {
+    if level[0] != 0 && level[1] == 0 {
+        switch level[0] & 0xdf {
+        case 'L':
+            return QrEcc.Low;
+        case 'M':
+            return QrEcc.Medium;
+        case 'Q':
+            return QrEcc.Quartile;
+        case 'H':
+            return QrEcc.High;
+        }
+    }
+    usage_error("invalid error correction level '%s'", level);
+    QrEcc.Low
+}
+
+fn read_input(*String input) {
+    Reader reader(stdin);
+    Str chunk;
+    while reader.chunk(&chunk) {
+        if (chunk.n > QR_MAX_INPUT - input.len())
+            fail("input is too long for a QR Code");
+        input.append(chunk);
+    }
+    if (reader.err != 0)
+        fail("read error: %s", strerror(reader.err));
+}
+
+const i32 QUIET = 4;
+const [4]*u8 GLYPHS = ["█", "▄", "▀", " "];
+
+fn write_terminal(*Writer out, *QrCode qr) {
+    i32 end = qr.size() + QUIET;
+    for (i32 y = -QUIET; y < end; y += 2) {
+        out.put("\x1b[40;37;1m");
+        for (i32 x = -QUIET; x < end; x += 1) {
+            i32 pair = qr.dark(x, y) as i32 | (qr.dark(x, y + 1) as i32 << 1);
+            out.put(GLYPHS[pair]);
+        }
+        out.put("\x1b[0m\n");
+    }
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args args("qrencode", "[OPTION]... [STRING]",
+        "Encode STRING or standard input as a Model 2 QR Code on a UTF-8 terminal.", &OPTS[0],
+        countof(OPTS));
+    args.parse(argc, argv);
+    if (args.operands > 1)
+        usage_error("extra operand '%s'", args.operand(1));
+
+    String type(output_type);
+    type.lower();
+    if (!type.view().eq_c("ansiutf8"))
+        usage_error("unsupported output type '%s'", output_type);
+    QrEcc ecc = error_level();
+
+    String input;
+    if (args.operands == 0)
+        read_input(&input);
+    Str text = if (args.operands == 0) input.view() else Str(args.operand(0));
+    if (text.n == 0)
+        fail("no input data");
+
+    QrCode qr;
+    if (!qr.encode(text, ecc))
+        fail("input is too long for a QR Code");
+
+    bool to_stdout = is_dash(output);
+    i64 fd = if (to_stdout) stdout else open(output, O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+    if (fd < 0)
+        fail("%s: %s", output, strerror(fd));
+    Writer out(fd);
+    write_terminal(&out, &qr);
+    out.flush();
+    i64 err = out.err;
+    if !to_stdout {
+        i64 closed = close(fd);
+        if (err == 0)
+            err = closed;
+    }
+    if (err != 0)
+        fail("write error: %s", strerror(err));
+    0
+}

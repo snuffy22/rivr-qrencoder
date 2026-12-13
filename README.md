@@ -29,7 +29,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Front end (`front/`)**: C-like declarations, Rust-like precedence, `if`/`switch` expressions, RAII (`defer`, destructors, destructive `move` + local escape checking), single inheritance & virtual dispatch, monomorphized generics & variadics, inline `asm` (raw bytes/words with register constraints & clobbers), clang-style diagnostics, and a built-in formatter (`rivr --format`).
 - **Optimizer (`comp/`)**: SSA value numbering, constant/algebraic folding, TBAA (`-fstrict-aliasing`), SROA, load/store forwarding, Load PRE, dead store elimination, inlining, argument promotion, loop rotation/unswitching/LICM/IV reduction/LFTR/unrolling, size optimization (`-Os`, `-Oz`), generic target-feature expansion & 64-bit legalization, and a loop + early-exit + SLP vectorizer.
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
-- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, …).
+- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 129 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, `qrencode`, …).
 
 ## Targets
 
@@ -93,9 +93,24 @@ make                                         # build build/rivr
 TARGETS="x86-64 ppc" make test               # run compiler & runtime test suites
 make test                                    # run all targets (natively or under qemu)
 make test-all                                # full sweep across -O0, -O1, -O2, -O3
-make test-tools                              # test the 128 Unix tool ports against host tools
+make test-tools                              # test the Unix tool ports
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
+
+The native `qrencode` tool under `tests/tools/` encodes a positional string
+or standard input as an ANSIUTF8 QR Code. It defaults to standard output
+and correction level L. For example:
+
+```sh
+build/rivr -O2 tests/tools/qrencode.rv -o ./qrencode
+./qrencode -t ANSIUTF8 -o - 'https://example.org/'
+printf '%s' 'hello' | ./qrencode -l M
+```
+
+The encoder selects a Model 2 version and mask automatically and keeps
+stdin bytes intact. It uses numeric or alphanumeric mode for strings
+that fit those alphabets and byte mode for other input. Valid UTF-8
+with non-ASCII characters is tagged with UTF-8 ECI.
 
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that
@@ -181,7 +196,7 @@ See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i
 - `comp/` — SSA IR, optimizer passes, loop/SLP vectorizer, ABI, expansion, legalization, CLI driver
 - `codegen/` — target-independent ISel, regalloc, LICM, scheduler, delay slots, ELF/DWARF/JIT, and per-ISA backends
 - `lib/` — standard library (`std.*`) and per-target Linux syscall layers (`sys/`)
-- `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 128 Unix tool ports (`tests/tools/`)
+- `tests/` — compiler/runtime/IR/scheduler/error test suites, benchmark harnesses (`tests/bench/`), and 129 Unix tool ports (`tests/tools/`)
 
 ## Further Reading
 

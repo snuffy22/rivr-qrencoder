@@ -1,0 +1,22 @@
+alphanumeric argument 2380494218 1410
+alphanumeric stdin 2380494218 1410
+numeric argument 228061550 1428
+stdin preserves newline 4211587035 1430
+UTF-8 argument 675677587 1778
+binary stdin 2702867160 1768
+dash argument 710560591 1402
+file output 1077982561 1422
+version information 4266662626 5464
+maximum numeric input 4102428911 46936
+oversize stdin exit 1
+qrencode: input is too long for a QR Code
+oversize byte segment exit 1
+qrencode: input is too long for a QR Code
+empty stdin exit 1
+qrencode: no input data
+extra operand exit 1
+qrencode: extra operand 'second'
+invalid format exit 1
+qrencode: unsupported output type 'PNG'
+invalid level exit 1
+qrencode: invalid error correction level 'X'
